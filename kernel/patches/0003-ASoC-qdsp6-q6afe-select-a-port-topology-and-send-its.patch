@@ -1,0 +1,382 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aurora-StFM <scp.173.x@gmail.com>
+Date: Tue, 29 Dec 2026 17:10:05 +0100
+Subject: [PATCH 3/5] ASoC: qdsp6: q6afe: select a port topology and send its
+ calibration
+
+On Qualcomm phones, processing such as the smart amplifier's speaker
+algorithm runs in an AFE module of the DSP. Android puts it on the port
+by setting the port's topology (AFE_PARAM_ID_SET_TOPOLOGY) from the ACDB
+before the port starts, then sends the module's calibration as set-param
+commands. Mainline q6afe never sets a topology, so the DSP plays such
+ports without the processing.
+
+Add q6afe_port_set_tuning() to attach a small blob to a port: a topology
+ID and a list of module parameters, each sent before or after the port
+starts. q6afe-dai loads it from the firmware named by the DAI node's
+qcom,tuning-firmware property the first time the port is used and
+attaches it on every prepare. Failures are logged and the port still
+plays, without the processing.
+
+The topology itself must be registered with the DSP first, for example
+from the ACDB by q6core.
+
+Co-developed-by: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Aurora-StFM <scp.173.x@gmail.com>
+---
+ sound/soc/qcom/qdsp6/q6afe-dai.c |  68 +++++++++++++-
+ sound/soc/qcom/qdsp6/q6afe.c     | 155 ++++++++++++++++++++++++++++++-
+ sound/soc/qcom/qdsp6/q6afe.h     |   2 +
+ 3 files changed, 222 insertions(+), 3 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6afe-dai.c b/sound/soc/qcom/qdsp6/q6afe-dai.c
+index 920345609d2c..030dd0a391ac 100644
+--- a/sound/soc/qcom/qdsp6/q6afe-dai.c
++++ b/sound/soc/qcom/qdsp6/q6afe-dai.c
+@@ -5,6 +5,7 @@
+ #include <dt-bindings/sound/qcom,q6afe.h>
+ #include <linux/err.h>
+ #include <linux/init.h>
++#include <linux/firmware.h>
+ #include <linux/module.h>
+ #include <linux/device.h>
+ #include <linux/platform_device.h>
+@@ -32,6 +33,10 @@ struct q6afe_dai_data {
+ 	struct q6afe_port_config port_config[AFE_PORT_MAX];
+ 	bool is_port_started[AFE_PORT_MAX];
+ 	struct q6afe_dai_priv_data priv[AFE_PORT_MAX];
++	/* Optional topology and calibration per port, see q6afe_port_set_tuning() */
++	const char *tuning_name[AFE_PORT_MAX];
++	const struct firmware *tuning_fw[AFE_PORT_MAX];
++	bool tuning_tried[AFE_PORT_MAX];
+ };
+ 
+ static int q6slim_hw_params(struct snd_pcm_substream *substream,
+@@ -384,6 +389,48 @@ static void q6afe_dai_shutdown(struct snd_pcm_substream *substream,
+ 
+ }
+ 
++/*
++ * Load the port's tuning firmware the first time the port is used, when the
++ * root filesystem is there, and hand it to q6afe. Audio keeps working
++ * without it, only without the processing it sets up.
++ */
++static void q6afe_dai_load_tuning(struct snd_soc_dai *dai,
++				  struct q6afe_dai_data *dai_data)
++{
++	const char *name = dai_data->tuning_name[dai->id];
++	const struct firmware *fw;
++	int ret;
++
++	if (!name)
++		return;
++
++	if (!dai_data->tuning_tried[dai->id]) {
++		dai_data->tuning_tried[dai->id] = true;
++
++		ret = firmware_request_nowarn(&fw, name, dai->dev);
++		if (ret) {
++			dev_info(dai->dev, "no tuning for %s (%s, %d)\n",
++				 dai->name, name, ret);
++			return;
++		}
++
++		ret = q6afe_port_set_tuning(dai_data->port[dai->id],
++					    fw->data, fw->size);
++		if (ret) {
++			dev_err(dai->dev, "invalid tuning %s (%d)\n", name, ret);
++			release_firmware(fw);
++			return;
++		}
++
++		dai_data->tuning_fw[dai->id] = fw;
++		dev_info(dai->dev, "%s: using tuning %s\n", dai->name, name);
++	}
++
++	fw = dai_data->tuning_fw[dai->id];
++	if (fw)
++		q6afe_port_set_tuning(dai_data->port[dai->id], fw->data, fw->size);
++}
++
+ static int q6afe_dai_prepare(struct snd_pcm_substream *substream,
+ 		struct snd_soc_dai *dai)
+ {
+@@ -438,6 +485,8 @@ static int q6afe_dai_prepare(struct snd_pcm_substream *substream,
+ 		return -EINVAL;
+ 	}
+ 
++	q6afe_dai_load_tuning(dai, dai_data);
++
+ 	rc = q6afe_port_start(dai_data->port[dai->id]);
+ 	if (rc < 0) {
+ 		dev_err(dai->dev, "fail to start AFE port %x\n", dai->id);
+@@ -1086,6 +1135,9 @@ static void of_q6afe_parse_dai_data(struct device *dev,
+ 			continue;
+ 		}
+ 
++		of_property_read_string(node, "qcom,tuning-firmware",
++					&data->tuning_name[id]);
++
+ 		switch (id) {
+ 		/* MI2S specific properties */
+ 		case SENARY_MI2S_RX ... SENARY_MI2S_TX:
+@@ -1154,13 +1206,22 @@ static void of_q6afe_parse_dai_data(struct device *dev,
+ 	}
+ }
+ 
++static void q6afe_dai_release_tuning(void *data)
++{
++	struct q6afe_dai_data *dai_data = data;
++	int i;
++
++	for (i = 0; i < AFE_PORT_MAX; i++)
++		release_firmware(dai_data->tuning_fw[i]);
++}
++
+ static int q6afe_dai_dev_probe(struct platform_device *pdev)
+ {
+ 	struct q6dsp_audio_port_dai_driver_config cfg;
+ 	struct snd_soc_dai_driver *dais;
+ 	struct q6afe_dai_data *dai_data;
+ 	struct device *dev = &pdev->dev;
+-	int num_dais;
++	int num_dais, ret;
+ 
+ 	dai_data = devm_kzalloc(dev, sizeof(*dai_data), GFP_KERNEL);
+ 	if (!dai_data)
+@@ -1169,6 +1230,11 @@ static int q6afe_dai_dev_probe(struct platform_device *pdev)
+ 	dev_set_drvdata(dev, dai_data);
+ 	of_q6afe_parse_dai_data(dev, dai_data);
+ 
++	/* Registered before the component, so it runs after its removal */
++	ret = devm_add_action(dev, q6afe_dai_release_tuning, dai_data);
++	if (ret)
++		return ret;
++
+ 	cfg.q6hdmi_ops = &q6hdmi_ops;
+ 	cfg.q6slim_ops = &q6slim_ops;
+ 	cfg.q6i2s_ops = &q6i2s_ops;
+diff --git a/sound/soc/qcom/qdsp6/q6afe.c b/sound/soc/qcom/qdsp6/q6afe.c
+index 9ac51c304ead..ae53651819f6 100644
+--- a/sound/soc/qcom/qdsp6/q6afe.c
++++ b/sound/soc/qcom/qdsp6/q6afe.c
+@@ -3,6 +3,7 @@
+ // Copyright (c) 2018, Linaro Limited
+ 
+ #include <dt-bindings/sound/qcom,q6afe.h>
++#include <linux/sizes.h>
+ #include <linux/slab.h>
+ #include <linux/kernel.h>
+ #include <linux/uaccess.h>
+@@ -47,6 +48,8 @@
+ #define AFE_PARAM_ID_PORT_SLOT_MAPPING_CONFIG	0x00010297
+ #define AFE_PARAM_ID_CODEC_DMA_CONFIG	0x000102B8
+ #define AFE_PARAM_ID_USB_AUDIO_CONFIG    0x000102A4
++#define AFE_PARAM_ID_SET_TOPOLOGY	0x0001025A
++#define AFE_API_VERSION_TOPOLOGY_V1	0x1
+ #define AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST	0x000100f4
+ #define AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST   0x000100f5
+ #define AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST	0x000100f6
+@@ -647,10 +650,41 @@ struct afe_param_id_slot_mapping_cfg {
+ 	u16	ch_mapping[AFE_PORT_MAX_AUDIO_CHAN_CNT];
+ } __packed;
+ 
++struct afe_param_id_set_topology_cfg {
++	u32 minor_version;
++	u32 topology_id;
++} __packed;
++
++/*
++ * Port tuning data (see q6afe_port_set_tuning()): a little-endian header
++ * followed by num_params parameters, each a q6afe_tuning_param header and
++ * its data, padded to four bytes.
++ */
++#define Q6AFE_TUNING_MAGIC		0x54413651	/* "Q6AT" */
++#define Q6AFE_TUNING_VERSION		1
++#define Q6AFE_TUNING_AFTER_START	BIT(0)
++
++struct q6afe_tuning_hdr {
++	__le32 magic;
++	__le32 version;
++	__le32 topology_id;
++	__le32 num_params;
++} __packed;
++
++struct q6afe_tuning_param {
++	__le32 module_id;
++	__le32 param_id;
++	__le32 flags;
++	__le32 size;
++} __packed;
++
+ struct q6afe_port {
+ 	wait_queue_head_t wait;
+ 	union afe_port_config port_cfg;
+ 	struct afe_param_id_slot_mapping_cfg *scfg;
++	const u8 *tuning;
++	size_t tuning_size;
++	bool tuning_failed;
+ 	struct aprv2_ibasic_rsp_result_t result;
+ 	int token;
+ 	int id;
+@@ -1703,6 +1737,117 @@ void q6afe_cdc_dma_port_prepare(struct q6afe_port *port,
+ 		dma_cfg->active_channels_mask = (1 << cfg->num_channels) - 1;
+ }
+ EXPORT_SYMBOL_GPL(q6afe_cdc_dma_port_prepare);
++
++/**
++ * q6afe_port_set_tuning() - Attach topology and parameter data to a port
++ *
++ * @port: Instance of the afe port
++ * @data: tuning data (see struct q6afe_tuning_hdr), or NULL to detach
++ * @size: size of @data
++ *
++ * The data stays owned by the caller and must stay valid while it is
++ * attached. q6afe_port_start() then selects its topology for the port and
++ * sends its parameters to the DSP: those without Q6AFE_TUNING_AFTER_START
++ * before the port starts, the others right after. This is how calibration
++ * from the vendor's ACDB reaches AFE modules, such as speaker processing,
++ * that the topology puts on the port.
++ *
++ * Return: zero on success, -EINVAL if the data is malformed.
++ */
++int q6afe_port_set_tuning(struct q6afe_port *port, const void *data,
++			  size_t size)
++{
++	const struct q6afe_tuning_hdr *hdr = data;
++	const struct q6afe_tuning_param *prm;
++	size_t off;
++	u32 i, n, psize;
++
++	if (!data) {
++		port->tuning = NULL;
++		port->tuning_size = 0;
++		return 0;
++	}
++
++	if (size < sizeof(*hdr) || le32_to_cpu(hdr->magic) != Q6AFE_TUNING_MAGIC ||
++	    le32_to_cpu(hdr->version) != Q6AFE_TUNING_VERSION)
++		return -EINVAL;
++
++	n = le32_to_cpu(hdr->num_params);
++	off = sizeof(*hdr);
++	for (i = 0; i < n; i++) {
++		if (size - off < sizeof(*prm))
++			return -EINVAL;
++		prm = data + off;
++		psize = le32_to_cpu(prm->size);
++		/* The in-band set-param packet carries a 16-bit size */
++		if (!psize || psize > SZ_4K || psize % 4 ||
++		    size - off - sizeof(*prm) < psize)
++			return -EINVAL;
++		off += sizeof(*prm) + psize;
++	}
++
++	port->tuning = data;
++	port->tuning_size = size;
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(q6afe_port_set_tuning);
++
++static void q6afe_port_send_tuning(struct q6afe_port *port, bool after_start)
++{
++	const struct q6afe_tuning_hdr *hdr = (const void *)port->tuning;
++	struct afe_param_id_set_topology_cfg topo;
++	const struct q6afe_tuning_param *prm;
++	struct device *dev = port->afe->dev;
++	u32 i, n, topology_id, flags, psize;
++	size_t off;
++	int ret;
++
++	if (!hdr)
++		return;
++
++	topology_id = le32_to_cpu(hdr->topology_id);
++	if (!after_start && topology_id) {
++		topo.minor_version = AFE_API_VERSION_TOPOLOGY_V1;
++		topo.topology_id = topology_id;
++		ret = q6afe_port_set_param_v2(port, &topo,
++					      AFE_PARAM_ID_SET_TOPOLOGY,
++					      AFE_MODULE_AUDIO_DEV_INTERFACE,
++					      sizeof(topo));
++		if (ret) {
++			/* Without its topology, the modules' params fail too */
++			dev_err(dev, "port 0x%x: topology 0x%x not set (%d), is it registered?\n",
++				port->id, topology_id, ret);
++			port->tuning_failed = true;
++			return;
++		}
++		port->tuning_failed = false;
++	}
++
++	if (port->tuning_failed)
++		return;
++
++	n = le32_to_cpu(hdr->num_params);
++	off = sizeof(*hdr);
++	for (i = 0; i < n; i++) {
++		prm = (const void *)(port->tuning + off);
++		flags = le32_to_cpu(prm->flags);
++		psize = le32_to_cpu(prm->size);
++		off += sizeof(*prm) + psize;
++
++		if (!!(flags & Q6AFE_TUNING_AFTER_START) != after_start)
++			continue;
++
++		ret = q6afe_port_set_param_v2(port, (void *)(prm + 1),
++					      le32_to_cpu(prm->param_id),
++					      le32_to_cpu(prm->module_id), psize);
++		if (ret)
++			dev_err(dev, "port 0x%x: param 0x%x of module 0x%x failed (%d)\n",
++				port->id, le32_to_cpu(prm->param_id),
++				le32_to_cpu(prm->module_id), ret);
++	}
++}
++
+ /**
+  * q6afe_port_start() - Start a afe port
+  *
+@@ -1739,6 +1884,8 @@ int q6afe_port_start(struct q6afe_port *port)
+ 		}
+ 	}
+ 
++	q6afe_port_send_tuning(port, false);
++
+ 	pkt_size = APR_HDR_SIZE + sizeof(*start);
+ 	void *p __free(kfree) = kzalloc(pkt_size, GFP_KERNEL);
+ 	if (!p)
+@@ -1759,11 +1906,15 @@ int q6afe_port_start(struct q6afe_port *port)
+ 	start->port_id = port_id;
+ 
+ 	ret = afe_apr_send_pkt(afe, pkt, port, AFE_PORT_CMD_DEVICE_START);
+-	if (ret)
++	if (ret) {
+ 		dev_err(afe->dev, "AFE enable for port 0x%x failed %d\n",
+ 			port_id, ret);
++		return ret;
++	}
+ 
+-	return ret;
++	q6afe_port_send_tuning(port, true);
++
++	return 0;
+ }
+ EXPORT_SYMBOL_GPL(q6afe_port_start);
+ 
+diff --git a/sound/soc/qcom/qdsp6/q6afe.h b/sound/soc/qcom/qdsp6/q6afe.h
+index 0b8c3ec1315c..37940eea8084 100644
+--- a/sound/soc/qcom/qdsp6/q6afe.h
++++ b/sound/soc/qcom/qdsp6/q6afe.h
+@@ -248,6 +248,8 @@ struct q6afe_port;
+ 
+ struct q6afe_port *q6afe_port_get_from_id(struct device *dev, int id);
+ int q6afe_port_start(struct q6afe_port *port);
++int q6afe_port_set_tuning(struct q6afe_port *port, const void *data,
++			  size_t size);
+ int q6afe_port_stop(struct q6afe_port *port);
+ void q6afe_port_put(struct q6afe_port *port);
+ int q6afe_get_port_id(int index);
+-- 
+2.43.0
+

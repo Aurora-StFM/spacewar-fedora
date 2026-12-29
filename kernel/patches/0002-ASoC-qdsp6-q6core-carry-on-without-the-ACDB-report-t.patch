@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aurora-StFM <scp.173.x@gmail.com>
+Date: Tue, 29 Dec 2026 17:10:04 +0100
+Subject: [PATCH 2/5] ASoC: qdsp6: q6core: carry on without the ACDB, report
+ the DSP's answer
+
+The topology registration needs the vendor's Global_cal.acdb, which is
+not part of linux-firmware and is missing on most installs. A missing
+file made q6core fail to probe, and with it all audio. Request it with
+firmware_request_nowarn() and continue without custom topologies.
+
+Also check that the topology blob lies inside the file, free the APR
+packet after sending it, and log whether the DSP accepted the
+topologies, so a failed registration is visible.
+
+Co-developed-by: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Aurora-StFM <scp.173.x@gmail.com>
+---
+ sound/soc/qcom/qdsp6/q6core.c | 40 +++++++++++++++++++++++++++++------
+ 1 file changed, 34 insertions(+), 6 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6core.c b/sound/soc/qcom/qdsp6/q6core.c
+index dd55a1f94894..4ac73d94b219 100644
+--- a/sound/soc/qcom/qdsp6/q6core.c
++++ b/sound/soc/qcom/qdsp6/q6core.c
+@@ -109,6 +109,13 @@ static int q6core_callback(struct apr_device *adev, const struct apr_resp_pkt *d
+ 				core->get_state_supported = false;
+ 			core->resp_received = true;
+ 			break;
++		case AVCS_CMD_REGISTER_TOPOLOGIES:
++			if (result->status)
++				dev_err(&adev->dev, "DSP refused the custom topologies: 0x%x\n",
++					result->status);
++			else
++				dev_info(&adev->dev, "DSP accepted the custom topologies\n");
++			break;
+ 		}
+ 		break;
+ 	}
+@@ -259,7 +266,7 @@ static int q6core_register_topologies(struct device *dev, u32 size, const void *
+ 	struct avcs_cmd_register_topologies *cmd;
+ 	struct apr_pkt *pkt;
+ 	void *p, *dest;
+-	int pkt_size;
++	int pkt_size, ret;
+ 
+ 	pkt_size = APR_HDR_SIZE + sizeof(*cmd) + size;
+ 
+@@ -281,7 +288,10 @@ static int q6core_register_topologies(struct device *dev, u32 size, const void *
+ 
+ 	memcpy(dest, data, size);
+ 
+-	return apr_send_pkt(adev, pkt);
++	ret = apr_send_pkt(adev, pkt);
++	kfree(p);
++
++	return ret;
+ }
+ 
+ /**
+@@ -450,9 +460,17 @@ static int q6core_load_and_register_topologies(struct device *dev)
+ 	if (ret)
+ 		return 0;
+ 
+-	ret = request_firmware(&fw, fw_name, dev);
+-	if (ret)
+-		return dev_err_probe(dev, ret, "failed to load Global_cal.acdb");
++	/*
++	 * The ACDB comes from the vendor's Android partitions and is not part
++	 * of linux-firmware: carry on without it, with the DSP's built-in
++	 * topologies only.
++	 */
++	ret = firmware_request_nowarn(&fw, fw_name, dev);
++	if (ret) {
++		dev_info(dev, "no ACDB %s (%d), custom topologies not registered\n",
++			 fw_name, ret);
++		return 0;
++	}
+ 
+ 	ret = acdb_get_global_property(fw, ACDB_TOPOLOGIES_BLOB, &topo_off);
+ 	if (ret) {
+@@ -461,9 +479,19 @@ static int q6core_load_and_register_topologies(struct device *dev)
+ 	}
+ 
+ 	size = *(const u32 *) (fw->data + topo_off);
++	if (topo_off + 4 + size > fw->size) {
++		dev_err(dev, "ACDB topology blob out of bounds\n");
++		goto release_fw;
++	}
++
+ 	ret = q6core_register_topologies(dev, size, fw->data + topo_off + 4);
+-	if (ret < 0)
++	if (ret < 0) {
++		dev_err(dev, "registering topologies failed: %d\n", ret);
+ 		goto release_fw;
++	}
++
++	dev_info(dev, "registered custom topologies from %s (%u bytes)\n",
++		 fw_name, size);
+ 
+ release_fw:
+ 	release_firmware(fw);
+-- 
+2.43.0
+

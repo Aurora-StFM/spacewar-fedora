@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aurora-StFM <scp.173.x@gmail.com>
+Date: Tue, 29 Dec 2026 17:10:06 +0100
+Subject: [PATCH 5/5] arm64: dts: qcom: sm7325-nothing-spacewar: TFADSP speaker
+ processing
+
+Stock Android plays the speakers through Goodix's TFADSP module in the
+ADSP firmware (tfadsp 08.06.02, AFE module 0x1000b911): AFE topology
+0x1000b910 on PRIMARY_MI2S_RX, with the speaker calibration from the
+ACDB and the speakers' measured resistance. This is where the stock
+loudness comes from; the TFA9873s themselves have no DSP.
+
+Label the q6core service in kodiak.dtsi and point it at the stock
+Global_cal.acdb so the custom topologies get registered, and give
+PRIMARY_MI2S_RX the tuning firmware made on the phone from its own
+vendor partition (nothing-spacewar-audio-tuning). Without the files the
+speakers play as before.
+
+Co-developed-by: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Aurora-StFM <scp.173.x@gmail.com>
+---
+ arch/arm64/boot/dts/qcom/kodiak.dtsi                |  2 +-
+ .../arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts | 13 +++++++++++++
+ 2 files changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/kodiak.dtsi b/arch/arm64/boot/dts/qcom/kodiak.dtsi
+index f5ec7dbf021a..ebcee62c61dd 100644
+--- a/arch/arm64/boot/dts/qcom/kodiak.dtsi
++++ b/arch/arm64/boot/dts/qcom/kodiak.dtsi
+@@ -4507,7 +4507,7 @@ apr {
+ 					#address-cells = <1>;
+ 					#size-cells = <0>;
+ 
+-					service@3 {
++					q6core: service@3 {
+ 						reg = <APR_SVC_ADSP_CORE>;
+ 						compatible = "qcom,q6core";
+ 						qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
+diff --git a/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts b/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
+index a2ff7deafd82..e13eb66e99ce 100644
+--- a/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
++++ b/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
+@@ -1541,9 +1541,22 @@ &q6afedai {
+ 	dai@16 {
+ 		reg = <PRIMARY_MI2S_RX>;
+ 		qcom,sd-lines = <1>;
++		/*
++		 * Goodix's TFADSP speaker processing for the two TFA9873s, as
++		 * stock runs it: the AFE topology and calibration of the
++		 * speaker from the phone's ACDB, plus the speakers' measured
++		 * resistance. Generated on the phone from its own vendor
++		 * partition; audio plays unprocessed without it.
++		 */
++		qcom,tuning-firmware = "qcom/sm7325/nothing/spacewar/tfadsp-speaker.bin";
+ 	};
+ };
+ 
++&q6core {
++	/* Registers the stock custom topologies, TFADSP's among them */
++	qcom,acdb-name = "qcom/sm7325/nothing/spacewar/Global_cal.acdb";
++};
++
+ &q6asmdai {
+ 	dai@0 {
+ 		reg = <MSM_FRONTEND_DAI_MULTIMEDIA1>;
+-- 
+2.43.0
+

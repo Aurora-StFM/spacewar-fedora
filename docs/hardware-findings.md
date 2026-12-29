@@ -69,6 +69,46 @@ fixes it.
   the MI2S ports but not to RX_CODEC_DMA_RX_0, the WCD9385 headphone path, so
   that needs a kernel change first.
 
+### Speaker loudness: TFADSP
+
+With the amplifiers alone the speakers are far too quiet: even +25 dB of
+software gain with a limiter didn't reach Android's level, and neither the
+amplifiers' boost converter nor their gain register changed much. The
+TFA9873 has no DSP of its own. On Android the loudness and the speaker
+protection come from Goodix's TFADSP, an AFE module (`0x1000b911`,
+`tfadsp 08.06.02`) inside the stock ADSP firmware, which the kit already
+ships and loads. Mainline never enables it. How stock does:
+
+- the audio HAL's ACDB (`QRD/lahaina-yupikqrd-snd-card`) registers the
+  custom topologies with the DSP (global property `0x131a7` of
+  `QRD_Yupik_Global_cal.acdb`), among them AFE topology `0x1000b910`, which
+  holds only TFADSP_RX;
+- when the speaker device (ACDB ID 15) starts, it sets that topology on
+  PRIMARY_MI2S_RX (`AFE_PARAM_ID_SET_TOPOLOGY`) and sends the 15 TFADSP
+  parameters of `QRD_Yupik_Speaker_cal.acdb` (algorithm, filters, MBDRC,
+  ...), the same for every sample rate;
+- the tfa98xx driver then sends each speaker's coil resistance from the
+  amplifier's MTP (`R25C`, register `0xf5`, valid if `MTPEX` is set) as a
+  TFADSP message (`00 81 05` + two 24-bit values, Ω × 65536), parameter
+  `0x1000b921`;
+- the amplifiers only switch on their boost converter (`DCA`) from the
+  speaker profile of `tfa98xx.cnt`; everything else in that container's
+  speaker profile matches the driver's settings. No voltage/current
+  feedback is used for playback (`persist.vendor.audio.speaker.prot.enable`
+  is false).
+
+The kit does the same: kernel patches 0002-0005 make the ACDB optional for
+q6core (which already registers its topologies), let a port carry a
+topology and parameters (`qcom,tuning-firmware` on the AFE DAI node),
+turn on the boost converter and point the device tree at the files;
+`nothing-spacewar-audio-tuning` builds those files on the phone from its
+own vendor partition, as the ACDB can't be redistributed.
+
+Untested on the phone so far. Things that may need work: whether the DSP
+takes the 1.7 kB topology blob and the 1 kB parameters in-band (APR
+packets), and whether TFADSP wants 24-bit samples (stock uses 24 bits on
+this port, the kit 16).
+
 ### Testing audio
 
 ```bash

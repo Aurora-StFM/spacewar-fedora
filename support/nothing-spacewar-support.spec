@@ -1,5 +1,5 @@
 Name:           nothing-spacewar-support
-Version:        0.9
+Version:        0.10
 Release:        1
 Summary:        Fedora integration for the Nothing Phone (1)
 License:        MIT AND BSD-3-Clause
@@ -22,6 +22,7 @@ Source16:       86-nothing-spacewar-usb.rules
 Source17:       nothing-spacewar-bt-address
 Source18:       nothing-spacewar-bt-address.service
 Source19:       87-nothing-spacewar-bluetooth.rules
+Source20:       nothing-spacewar-audio-tuning
 
 Requires:       python3
 Requires:       dracut
@@ -43,6 +44,10 @@ Requires:       qbootctl
 Requires:       ModemManager
 # btmgmt, to give the Bluetooth chip an address.
 Requires:       bluez
+# nothing-spacewar-audio-tuning: mapping the vendor partition, reading the
+# amplifiers' calibration.
+Requires:       device-mapper
+Requires:       i2c-tools
 # Holds the voice call streams open (Voice Call UCM profile).
 Requires:       dummystreamhack
 
@@ -57,6 +62,8 @@ kernel-spacewar:
 - a Bluetooth address for the WCN6750, which comes up without one
 - USB networking (NCM, phone at 172.16.42.1, DHCP for the computer) for SSH
 - nothing-spacewar-backup, which saves the partitions a reflash can't restore
+- nothing-spacewar-audio-tuning, which sets up the stock TFADSP speaker
+  processing from the phone's own vendor partition
 - ALSA UCM profiles for SC7280 devices (sc7280-mainline/alsa-ucm-conf
   commit %{ucmcommit}) plus the kit's Voice Call profile for this phone,
   used through ALSA_CONFIG_UCM2
@@ -84,6 +91,7 @@ install -Dm0755 %{SOURCE17} %{buildroot}/usr/libexec/nothing-spacewar/nothing-sp
 install -Dm0644 %{SOURCE18} %{buildroot}/usr/lib/systemd/system/nothing-spacewar-bt-address.service
 install -Dm0644 %{SOURCE19} %{buildroot}/usr/lib/udev/rules.d/87-nothing-spacewar-bluetooth.rules
 install -Dm0755 %{SOURCE13} %{buildroot}/usr/bin/nothing-spacewar-backup
+install -Dm0755 %{SOURCE20} %{buildroot}/usr/bin/nothing-spacewar-audio-tuning
 install -Dm0644 %{SOURCE14} %{buildroot}/usr/lib/environment.d/60-nothing-spacewar-ucm.conf
 mkdir -p %{buildroot}/usr/share/nothing-spacewar/alsa %{buildroot}/etc/nothing-spacewar
 cp -a ucm2 %{buildroot}/usr/share/nothing-spacewar/alsa/
@@ -110,10 +118,17 @@ cp -a ucm2 %{buildroot}/usr/share/nothing-spacewar/alsa/
 /usr/lib/systemd/system/nothing-spacewar-bt-address.service
 /usr/lib/environment.d/60-nothing-spacewar-ucm.conf
 /usr/bin/nothing-spacewar-backup
+/usr/bin/nothing-spacewar-audio-tuning
 /usr/share/nothing-spacewar
 %dir /etc/nothing-spacewar
 
 %changelog
+* Tue Dec 29 2026 Nothing Phone 1 Fedora kit <spacewar@localhost> - 0.10-1
+- nothing-spacewar-audio-tuning: copies the stock ACDB from the vendor
+  partition, reads the speakers' factory Re25 from the TFA9873s and
+  writes the firmware the kernel uses to run Goodix's TFADSP speaker
+  processing in the ADSP, as stock Android does
+
 * Thu Oct 29 2026 Nothing Phone 1 Fedora kit <spacewar@localhost> - 0.9-1
 - UCM: microphones through DEC0 with the measured AMIC mapping (bottom,
   top, headset); card mixer instead of default:, no ctl-remap

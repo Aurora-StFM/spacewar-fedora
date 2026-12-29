@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aurora-StFM <scp.173.x@gmail.com>
+Date: Tue, 29 Dec 2026 17:10:05 +0100
+Subject: [PATCH 4/5] ASoC: codecs: tfa98xx: turn on the TFA9873 boost
+ converter
+
+The TFA9873's DC-DC boost converter is inactive out of reset (DCA = 0),
+so the amplifier runs from the battery voltage and clips long before its
+rated output. The vendor speaker profile sets DCA when it starts the
+speaker; its other boost settings (voltage, current limit, trip levels)
+match the reset values. Set DCA at init for the TFA9873.
+
+Co-developed-by: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Aurora-StFM <scp.173.x@gmail.com>
+---
+ sound/soc/codecs/tfa98xx.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/sound/soc/codecs/tfa98xx.c b/sound/soc/codecs/tfa98xx.c
+index d1813acda2e4..b9eb18238825 100644
+--- a/sound/soc/codecs/tfa98xx.c
++++ b/sound/soc/codecs/tfa98xx.c
+@@ -29,6 +29,7 @@
+ #define TFA98XX_SYS_CTRL0_PWDN		0	/* power down */
+ #define TFA98XX_SYS_CTRL0_CFE		2	/* enable CoolFlux DSP */
+ #define TFA98XX_SYS_CTRL0_AMPE		3	/* enable amplifier */
++#define TFA98XX_SYS_CTRL0_DCA		4	/* activate DC-DC boost converter */
+ #define TFA98XX_SYS_CTRL0_AMPC		6	/* amplifier enabled by DSP */
+ 
+ #define TFA98XX_SYS_CTRL1		0x01
+@@ -75,6 +76,7 @@ struct tfa98xx_rev {
+ struct tfa98xx_chip {
+ 	unsigned int id;
+ 	bool has_dsp;
++	bool boost;
+ 	const struct tfa98xx_rev *revs;
+ 	unsigned int num_revs;
+ 	struct reg_field fields[F_NUM];
+@@ -204,6 +206,13 @@ static const struct tfa98xx_rev tfa9873_revs[] = {
+ 
+ static const struct tfa98xx_chip tfa9873_chip = {
+ 	.id		= TFA9873_REVISION,
++	/*
++	 * The boost converter's reset values (voltage, current limit, trip
++	 * levels) match the vendor tuning; only DCA, which the vendor
++	 * profile sets when it starts the speaker, is off at reset. Without
++	 * it the amplifier runs from the battery voltage and clips early.
++	 */
++	.boost		= true,
+ 	.revs		= tfa9873_revs,
+ 	.num_revs	= ARRAY_SIZE(tfa9873_revs),
+ 	.controls	= tfa9873_controls,
+@@ -477,6 +486,13 @@ static int tfa98xx_init(struct tfa98xx *tfa98xx,
+ 			return ret;
+ 	}
+ 
++	if (chip->boost) {
++		ret = regmap_set_bits(regmap, TFA98XX_SYS_CTRL0,
++				      BIT(TFA98XX_SYS_CTRL0_DCA));
++		if (ret)
++			return ret;
++	}
++
+ 	ret = regmap_field_write(tfa98xx->fields[F_SPKE], 1);
+ 	if (ret)
+ 		return ret;
+-- 
+2.43.0
+

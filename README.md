@@ -142,6 +142,32 @@ scp -r 'yourname@172.16.42.1:spacewar-backup-*' .
 
 Keep that backup somewhere safe.
 
+## Step 5: Speaker processing (optional, experimental)
+
+Out of the box the speakers play the audio as it is, which is much quieter
+than Android. Android runs it through Goodix's speaker algorithm (TFADSP)
+first; that runs in the phone's audio DSP, whose firmware this system
+already loads, but it needs calibration that only the phone's own Android
+partitions have. This copies it from there and reads the speakers' factory
+calibration from the amplifiers:
+
+```bash
+sudo nothing-spacewar-audio-tuning --dry-run   # shows what it found
+sudo nothing-spacewar-audio-tuning
+sudo reboot
+```
+
+Start with the volume low the first time. To check that it took effect:
+
+```bash
+journalctl -k -b | grep -iE 'topolog|tuning'
+```
+
+`DSP accepted the custom topologies` and `using tuning` mean the processing
+runs; errors there mean it doesn't, and the speakers play as before.
+`sudo nothing-spacewar-audio-tuning --remove` and a reboot undo it. See
+`docs/hardware-findings.md` for how it works.
+
 ## Updating
 
 After rebuilding one of the kit's packages, you don't need a full image

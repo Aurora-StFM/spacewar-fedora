@@ -83,6 +83,11 @@ done
 %ghost %attr(0600, root, root) /boot/nothing-spacewar/initramfs-%{kver}.img
 
 %changelog
+* Tue Dec 29 2026 Nothing Phone 1 Fedora kit <spacewar@localhost> - %{kversion}-%{krelease}
+- Patches 0002-0005: stock TFADSP speaker processing in the ADSP (AFE
+  port topology and calibration from the ACDB, optional ACDB for q6core,
+  TFA9873 boost converter on)
+
 * Tue Oct 27 2026 Nothing Phone 1 Fedora kit <spacewar@localhost> - %{kversion}-%{krelease}
 - Switch to mainlining/linux fekz115/spacewar (7.3.0-rc4): microphones,
   call audio (q6voice), stereo speakers (tfa98xx), haptics, Glyph LEDs,
